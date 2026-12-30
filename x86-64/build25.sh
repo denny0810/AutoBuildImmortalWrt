@@ -69,7 +69,10 @@ while IFS= read -r line || [ -n "$line" ]; do
         # 再传给 `[ ... -gt ... ]` 报 "integer expression expected"。
         # 改用 `wc -l` (总是输出一个数, 即使 0 也 exit 0), 并把空白全部剥掉, 保证变量是单一数字。
         before_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
-        apk add --allow-untrusted --no-network "$apk_file" >/dev/null 2>&1
+        # --force-non-repository: apk-tools 3 默认把参数当"包名去索引找", 不加会把本地 apk 文件路径
+        # 误解为仓库里的包名, 报 "package not found"。加了才把本地 .apk 当散装文件直接安装。
+        # 同时把 stderr 留出来, apk add 失败时能看到真实报错(UNTRUSTED / missing dep / not found)。
+        apk_add_err="$(apk add --allow-untrusted --force-non-repository --no-network "$apk_file" 2>&1 >/dev/null)"
         after_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
         before_count="$(echo "$before_names" | wc -l | tr -d '[:space:]')"
         after_count="$(echo "$after_names" | wc -l | tr -d '[:space:]')"
@@ -79,7 +82,9 @@ while IFS= read -r line || [ -n "$line" ]; do
             echo "   自动识别包名(apk 元数据): $auto_name (before=$before_count after=$after_count)"
             PKG_NAMES="$PKG_NAMES $auto_name"
         else
-            echo "   ⚠️ 无法自动识别包名 (before=${before_count:-?} after=${after_count:-?}, apk add 未生效) 可在此行追加 '|| 包名' 手动指定: $url"
+            echo "   ⚠️ 无法自动识别包名 (before=$before_count after=$after_count, apk add 未生效)"
+            [ -n "$apk_add_err" ] && echo "     apk add 报错: $apk_add_err"
+            echo "     可在此行追加 '|| 包名' 手动指定: $url"
         fi
     fi
 done < "$LINK_FILE"
