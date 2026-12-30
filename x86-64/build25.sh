@@ -1,9 +1,9 @@
 #!/bin/bash
 # Log file for debugging
-# 第三方apk: 通过 shell/custom-package-link.sh 的链接清单集成
-#   - 每行一个下载链接(可选 || 包名), 逐行 wget 到 packages/ 目录
-#   - 写了包名则直接用; 没写则用 apk query 自动识别包内元数据
+# 第三方apk: 通过 shell/custom-package-link.sh 的 "包名 || 下载链接" 清单集成
+#   - 逐条 wget 到 packages/ 目录, 左侧包名收集进 PKG_NAMES
 #   - 由 make image 以 --allow-untrusted 安装 (依赖 imm25.config 关闭 CONFIG_SIGNATURE_CHECK)
+#   - 任一侧缺失/下载失败: 告警并跳过该条, 不中断构建
 # 官方 feed 包(如 wsdd2, curl)仍直接写进下方 PACKAGES 列表, 不走链接清单
 LOGFILE="/tmp/uci-defaults-log.txt"
 echo "Starting 99-custom.sh at $(date)" >> $LOGFILE
@@ -23,76 +23,44 @@ EOF
 echo "cat pppoe-settings"
 cat /home/build/immortalwrt/files/etc/config/pppoe-settings
 
-# ============= 同步第三方apk链接清单 (custom-package-link.sh) ============
-# 不再依赖 wukongdaily/apk 定制feed 或 apk-custom-packages.sh
-# 逐行读取 shell/custom-package-link.sh: wget 到 packages/ 目录, 并收集包名
+# ============= 同步第三方apk清单 (custom-package-link.sh) ============
+# 格式: 包名 || 下载链接 (左侧包名, 右侧链接, 中间 " || " 分隔)
+# 逐条: 校验两侧 -> wget 到 packages/ -> 包名收集进 PKG_NAMES
+# 任一侧缺失/链接非http/下载失败, 只告警并跳过该条, 不中断构建
 PKG_NAMES=""
-echo "🔄 正在同步第三方apk链接清单..."
+echo "🔄 正在同步第三方apk清单..."
 mkdir -p /home/build/immortalwrt/packages
 LINK_FILE=shell/custom-package-link.sh
-while IFS= read -r line || [ -n "$line" ]; do
+while IFS= read -r raw || [ -n "$raw" ]; do
     # 去掉首尾空白
-    line="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    line="$(echo "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     # 跳过空行与注释行
     if [ -z "$line" ] || [[ "$line" == \#* ]]; then
         continue
     fi
-    # 拆分 链接 || 包名: 取第一个 token 为链接(只按空格/制表符分隔, 不吞 ||)
-    url="$(echo "$line" | awk '{print $1}')"
-    if [[ "$url" != http* ]]; then
-        echo "⚠️ 忽略非链接行: $line"
+    # 按 " || " 切成 包名(左) 与 链接(右)
+    pkg="$(echo "$line" | awk -F ' *\\|\\| ' '{print $1}' | sed 's/^ *//;s/ *$//')"
+    url="$(echo "$line" | awk -F ' *\\|\\| ' '{print $2}' | sed 's/^ *//;s/ *$//')"
+    if [ -z "$pkg" ]; then
+        echo "   ⚠️ 缺包名(左侧), 跳过: $line"
         continue
     fi
-    echo "⬇️ 下载: $url"
+    if [ -z "$url" ] || [[ "$url" != http* ]]; then
+        echo "   ⚠️ 缺链接或链接非http, 跳过: $line"
+        continue
+    fi
+    echo "⬇️ 下载 [$pkg]: $url"
     if ! wget -nv "$url" -P /home/build/immortalwrt/packages/; then
-        echo "❌ 下载失败: $url"
-        exit 1
+        echo "   ⚠️ 下载失败, 跳过: $url"
+        continue
     fi
-    # 取刚下载的 apk 文件名(最后一段)
-    apk_file="/home/build/immortalwrt/packages/$(basename "$url")"
-    # 解析 ||  后的包名 (若行内含 ||), 显式指定则跳过自动识别
-    explicit_names=""
-    if echo "$line" | grep -q "||"; then
-        explicit_names="$(echo "$line" | sed 's/.*||//')"
-    fi
-    if [ -n "$explicit_names" ]; then
-        # 显式指定包名, 直接采用
-        echo "   使用显式包名: $explicit_names"
-        PKG_NAMES="$PKG_NAMES $explicit_names"
-    else
-        # 自动识别: 先 apk add --allow-untrusted 把 apk 装进 apk 的已安装 DB,
-        # 再 apk query -f '%{name}' 读真实包名 (apk-tools 3 的 query 只能查已装 DB)。
-        # ImageBuilder 容器是一次性环境, 装进 DB 不影响最终 make image 产物。
-        # 取 "安装前已装包名列表" 与 "安装后已装包名列表" 的差, 即刚装的那个包名。
-        #
-        # 关键修正: grep -c 在计数为 0 时会 exit 1, 若接 `|| echo 0` 会产生 "0\n0" 多行输出,
-        # 再传给 `[ ... -gt ... ]` 报 "integer expression expected"。
-        # 改用 `wc -l` (总是输出一个数, 即使 0 也 exit 0), 并把空白全部剥掉, 保证变量是单一数字。
-        before_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
-        # --force-non-repository: apk-tools 3 默认把参数当"包名去索引找", 不加会把本地 apk 文件路径
-        # 误解为仓库里的包名, 报 "package not found"。加了才把本地 .apk 当散装文件直接安装。
-        # 同时把 stderr 留出来, apk add 失败时能看到真实报错(UNTRUSTED / missing dep / not found)。
-        apk_add_err="$(apk add --allow-untrusted --force-non-repository --no-network "$apk_file" 2>&1 >/dev/null)"
-        after_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
-        before_count="$(echo "$before_names" | wc -l | tr -d '[:space:]')"
-        after_count="$(echo "$after_names" | wc -l | tr -d '[:space:]')"
-        if [ -n "$before_count" ] && [ -n "$after_count" ] && [ "$after_count" -gt "$before_count" ]; then
-            # 新装包 = 安装后比安装前多出来的那个 (apk query 按名字排序, 取最后一行)
-            auto_name="$(echo "$after_names" | tail -n 1)"
-            echo "   自动识别包名(apk 元数据): $auto_name (before=$before_count after=$after_count)"
-            PKG_NAMES="$PKG_NAMES $auto_name"
-        else
-            echo "   ⚠️ 无法自动识别包名 (before=$before_count after=$after_count, apk add 未生效)"
-            [ -n "$apk_add_err" ] && echo "     apk add 报错: $apk_add_err"
-            echo "     可在此行追加 '|| 包名' 手动指定: $url"
-        fi
-    fi
+    PKG_NAMES="$PKG_NAMES $pkg"
 done < "$LINK_FILE"
 
 # 去空白并去重
-PKG_NAMES="$(echo $PKG_NAMES | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+PKG_NAMES="$(echo $PKG_NAMES | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')"
 
-echo "✅ 第三方apk已下载至packages目录, 自动收集包名: $PKG_NAMES"
+echo "✅ 第三方apk已下载至packages目录, 收集包名: $PKG_NAMES"
 ls -lah /home/build/immortalwrt/packages/
 
 
@@ -118,13 +86,11 @@ PACKAGES="$PACKAGES luci-i18n-ttyd-zh-cn"
 # WSD2/LLMNR 服务(Netgear wsdd2), 官方feed包, 让设备在Windows网络发现中可见
 # 无LuCI界面, 通过 /etc/config/wsdd2 + /etc/init.d/wsdd2 配置
 PACKAGES="$PACKAGES wsdd2"
-# Lusion 毛玻璃主题: 由上方 custom-package-link.sh 的 lusion 纯链接行自动识别包名并加入 PKG_NAMES,
-# 无需在此硬编码。如要固定包名, 把链接行改成 "...apk || luci-theme-lusion" 即可。
-# PACKAGES="$PACKAGES luci-theme-lusion"
+# Lusion / lucky 等第三方 apk: 包名由上方 custom-package-link.sh 的 "包名 || 链接" 行收集进 PKG_NAMES,
+# 下方统一合并, 无需在此硬编码
 # PACKAGES="$PACKAGES openssh-sftp-server"
 
-# ======== shell/custom-package-link.sh 自动收集的第三方apk包名 =======
-# 纯链接行: apk query 自动识别; 显式 '|| 包名' 行: 直接采用
+# ======== shell/custom-package-link.sh 收集的第三方apk包名 (左侧 "包名" 字段) =======
 PACKAGES="$PACKAGES $PKG_NAMES"
 
 
