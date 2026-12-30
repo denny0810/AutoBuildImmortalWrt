@@ -26,6 +26,10 @@
 #CUSTOM_PACKAGES="$CUSTOM_PACKAGES clashoo luci-app-clashoo luci-i18n-clashoo-zh-cn"
 # 新增 Lucky大吉 by gdy666 & sirpdboy 
 #CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-app-lucky lucky luci-i18n-lucky-zh-cn"
+# Lucky xiaojv_waf 变体 by gdy666 (与上面的lucky变体互斥, 不要同时启用)
+# 启用后 build25.sh 会自动从 release.66666.host 拉取 xiaojv_waf 专属的 lucky 二进制及luci插件
+# 注意: 此包仅25.12.x系列可用(x86_64架构)
+#CUSTOM_PACKAGES="$CUSTOM_PACKAGES xiaojv_waf luci-app-lucky luci-i18n-lucky-zh-cn"
 # daed 升级到1.28.0
 #CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-i18n-daed-zh-cn"
 # 任务设置 by sirpdboy

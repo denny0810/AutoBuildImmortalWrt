@@ -1,6 +1,7 @@
 #!/bin/bash
 # Log file for debugging
-# 目前支持少部分第三方软件apk 通过打开shell/apk-custom-packages.sh的注释来集成
+# 第三方apk: 官方feed包通过 shell/apk-custom-packages.sh 的 CUSTOM_PACKAGES 集成;
+#           非feed的第三方apk通过 shell/custom-package-link.sh 的链接清单集成(wget到packages/目录, --allow-untrusted安装)
 source shell/apk-custom-packages.sh
 echo "第三方apk软件包: $CUSTOM_PACKAGES"
 LOGFILE="/tmp/uci-defaults-log.txt"
@@ -21,23 +22,30 @@ EOF
 echo "cat pppoe-settings"
 cat /home/build/immortalwrt/files/etc/config/pppoe-settings
 
-if [ -z "$CUSTOM_PACKAGES" ]; then
-  echo "⚪️ 未选择 任何第三方软件包"
-else
-  # ============= 同步第三方插件库==============
-  # 同步第三方软件仓库run/apk
-  echo "🔄 正在同步第三方软件仓库 Cloning run file repo..."
-  git clone --depth=1 https://github.com/wukongdaily/apk.git /tmp/store-apk-repo
+# ============= 同步第三方apk链接清单 (custom-package-link.sh) ============
+# 不再依赖 wukongdaily/apk 定制feed, 改为直接从各插件发行方的仓库拉取apk
+# 逐行读取 shell/custom-package-link.sh, wget 到 packages/ 目录, 由 make image 以 --allow-untrusted 安装
+echo "🔄 正在同步第三方apk链接清单..."
+mkdir -p /home/build/immortalwrt/packages
+LINK_FILE=shell/custom-package-link.sh
+while IFS= read -r line || [ -n "$line" ]; do
+    # 去掉首尾空白
+    line="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    # 跳过空行与注释行
+    if [ -z "$line" ] || [[ "$line" == \#* ]]; then
+        continue
+    fi
+    # 只处理 http/https 开头的链接
+    if [[ "$line" == http* ]]; then
+        echo "⬇️ 下载: $line"
+        wget -nv "$line" -P /home/build/immortalwrt/packages/ || { echo "❌ 下载失败: $line"; exit 1; }
+    else
+        echo "⚠️ 忽略非链接行: $line"
+    fi
+done < "$LINK_FILE"
 
-  # 拷贝 run/x86 下所有 run 文件和apk文件 到 extra-packages 目录
-  mkdir -p /home/build/immortalwrt/extra-packages
-  cp -r /tmp/store-apk-repo/run/x86/* /home/build/immortalwrt/extra-packages/
-
-  echo "✅ Run files copied to extra-packages:"
-  # 解压并拷贝apk到packages目录
-  sh shell/apk-prepare-packages.sh
-  ls -lah /home/build/immortalwrt/packages/
-fi
+echo "✅ 第三方apk已下载至packages目录:"
+ls -lah /home/build/immortalwrt/packages/
 
 
 # 输出调试信息
@@ -58,7 +66,12 @@ PACKAGES="$PACKAGES luci-app-argon-config"
 PACKAGES="$PACKAGES luci-i18n-argon-config-zh-cn"
 PACKAGES="$PACKAGES luci-i18n-package-manager-zh-cn"
 PACKAGES="$PACKAGES luci-i18n-ttyd-zh-cn"
-PACKAGES="$PACKAGES luci-i18n-openvpn-zh-cn"
+# PACKAGES="$PACKAGES luci-i18n-openvpn-zh-cn"
+# WSD2/LLMNR 服务(Netgear wsdd2), 官方feed包, 让设备在Windows网络发现中可见
+# 无LuCI界面, 通过 /etc/config/wsdd2 + /etc/init.d/wsdd2 配置
+PACKAGES="$PACKAGES wsdd2"
+# Lusion 毛玻璃主题 by cheneylaw (all架构, apk由 custom-package-link.sh 下载, 安装后在 LuCI 系统->外观 中切换)
+PACKAGES="$PACKAGES luci-theme-lusion"
 # PACKAGES="$PACKAGES openssh-sftp-server"
 
 # ======== shell/apk-custom-packages.sh =======
