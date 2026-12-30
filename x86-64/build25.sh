@@ -1,9 +1,10 @@
 #!/bin/bash
 # Log file for debugging
-# 第三方apk: 官方feed包通过 shell/apk-custom-packages.sh 的 CUSTOM_PACKAGES 集成;
-#           非feed的第三方apk通过 shell/custom-package-link.sh 的链接清单集成(wget到packages/目录, --allow-untrusted安装)
-source shell/apk-custom-packages.sh
-echo "第三方apk软件包: $CUSTOM_PACKAGES"
+# 第三方apk: 通过 shell/custom-package-link.sh 的链接清单集成
+#   - 每行一个下载链接(可选 || 包名), 逐行 wget 到 packages/ 目录
+#   - 写了包名则直接用; 没写则用 apk query 自动识别包内元数据
+#   - 由 make image 以 --allow-untrusted 安装 (依赖 imm25.config 关闭 CONFIG_SIGNATURE_CHECK)
+# 官方 feed 包(如 wsdd2, curl)仍直接写进下方 PACKAGES 列表, 不走链接清单
 LOGFILE="/tmp/uci-defaults-log.txt"
 echo "Starting 99-custom.sh at $(date)" >> $LOGFILE
 echo "编译固件大小为: $PROFILE MB"
@@ -23,8 +24,9 @@ echo "cat pppoe-settings"
 cat /home/build/immortalwrt/files/etc/config/pppoe-settings
 
 # ============= 同步第三方apk链接清单 (custom-package-link.sh) ============
-# 不再依赖 wukongdaily/apk 定制feed, 改为直接从各插件发行方的仓库拉取apk
-# 逐行读取 shell/custom-package-link.sh, wget 到 packages/ 目录, 由 make image 以 --allow-untrusted 安装
+# 不再依赖 wukongdaily/apk 定制feed 或 apk-custom-packages.sh
+# 逐行读取 shell/custom-package-link.sh: wget 到 packages/ 目录, 并收集包名
+PKG_NAMES=""
 echo "🔄 正在同步第三方apk链接清单..."
 mkdir -p /home/build/immortalwrt/packages
 LINK_FILE=shell/custom-package-link.sh
@@ -35,16 +37,44 @@ while IFS= read -r line || [ -n "$line" ]; do
     if [ -z "$line" ] || [[ "$line" == \#* ]]; then
         continue
     fi
-    # 只处理 http/https 开头的链接
-    if [[ "$line" == http* ]]; then
-        echo "⬇️ 下载: $line"
-        wget -nv "$line" -P /home/build/immortalwrt/packages/ || { echo "❌ 下载失败: $line"; exit 1; }
-    else
+    # 拆分 链接 || 包名: 取第一个 token 为链接(只按空格/制表符分隔, 不吞 ||)
+    url="$(echo "$line" | awk '{print $1}')"
+    if [[ "$url" != http* ]]; then
         echo "⚠️ 忽略非链接行: $line"
+        continue
+    fi
+    echo "⬇️ 下载: $url"
+    if ! wget -nv "$url" -P /home/build/immortalwrt/packages/; then
+        echo "❌ 下载失败: $url"
+        exit 1
+    fi
+    # 取刚下载的 apk 文件名(最后一段)
+    apk_file="/home/build/immortalwrt/packages/$(basename "$url")"
+    # 解析 ||  后的包名 (若行内含 ||)
+    explicit_names=""
+    if echo "$line" | grep -q "||"; then
+        explicit_names="$(echo "$line" | sed 's/.*||//')"
+    fi
+    if [ -n "$explicit_names" ]; then
+        # 显式指定包名, 跳过 apk query
+        echo "   使用显式包名: $explicit_names"
+        PKG_NAMES="$PKG_NAMES $explicit_names"
+    else
+        # 自动识别: 从 apk 包头读包名
+        auto_name=$(apk query -q -f '%{name}' --no-network "$apk_file" 2>/dev/null || true)
+        if [ -n "$auto_name" ]; then
+            echo "   自动识别包名: $auto_name"
+            PKG_NAMES="$PKG_NAMES $auto_name"
+        else
+            echo "   ⚠️ 无法自动识别包名(可在此行追加 '|| 包名' 手动指定): $url"
+        fi
     fi
 done < "$LINK_FILE"
 
-echo "✅ 第三方apk已下载至packages目录:"
+# 去空白并去重
+PKG_NAMES="$(echo $PKG_NAMES | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+
+echo "✅ 第三方apk已下载至packages目录, 自动收集包名: $PKG_NAMES"
 ls -lah /home/build/immortalwrt/packages/
 
 
@@ -70,13 +100,14 @@ PACKAGES="$PACKAGES luci-i18n-ttyd-zh-cn"
 # WSD2/LLMNR 服务(Netgear wsdd2), 官方feed包, 让设备在Windows网络发现中可见
 # 无LuCI界面, 通过 /etc/config/wsdd2 + /etc/init.d/wsdd2 配置
 PACKAGES="$PACKAGES wsdd2"
-# Lusion 毛玻璃主题 by cheneylaw (all架构, apk由 custom-package-link.sh 下载, 安装后在 LuCI 系统->外观 中切换)
-PACKAGES="$PACKAGES luci-theme-lusion"
+# Lusion 毛玻璃主题: 由上方 custom-package-link.sh 的 lusion 纯链接行自动识别包名并加入 PKG_NAMES,
+# 无需在此硬编码。如要固定包名, 把链接行改成 "...apk || luci-theme-lusion" 即可。
+# PACKAGES="$PACKAGES luci-theme-lusion"
 # PACKAGES="$PACKAGES openssh-sftp-server"
 
-# ======== shell/apk-custom-packages.sh =======
-# 合并imm仓库以外的第三方插件 暂时注释
-PACKAGES="$PACKAGES $CUSTOM_PACKAGES"
+# ======== shell/custom-package-link.sh 自动收集的第三方apk包名 =======
+# 纯链接行: apk query 自动识别; 显式 '|| 包名' 行: 直接采用
+PACKAGES="$PACKAGES $PKG_NAMES"
 
 
 # 判断是否需要编译 Docker 插件
