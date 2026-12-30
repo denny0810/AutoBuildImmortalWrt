@@ -50,23 +50,30 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
     # 取刚下载的 apk 文件名(最后一段)
     apk_file="/home/build/immortalwrt/packages/$(basename "$url")"
-    # 解析 ||  后的包名 (若行内含 ||)
+    # 解析 ||  后的包名 (若行内含 ||), 显式指定则跳过自动识别
     explicit_names=""
     if echo "$line" | grep -q "||"; then
         explicit_names="$(echo "$line" | sed 's/.*||//')"
     fi
     if [ -n "$explicit_names" ]; then
-        # 显式指定包名, 跳过 apk query
+        # 显式指定包名, 直接采用
         echo "   使用显式包名: $explicit_names"
         PKG_NAMES="$PKG_NAMES $explicit_names"
     else
-        # 自动识别: 从 apk 包头读包名
-        auto_name=$(apk query -q -f '%{name}' --no-network "$apk_file" 2>/dev/null || true)
-        if [ -n "$auto_name" ]; then
-            echo "   自动识别包名: $auto_name"
+        # 自动识别: 先用 apk add --allow-untrusted 把 apk 装进 apk 的已安装 DB,
+        # 再 apk query -f '%{name}' 读真实包名 (apk-tools 3 的 query 只能查已装 DB)。
+        # ImageBuilder 容器是一次性环境, 装进 DB 不影响最终 make image 产物。
+        # 取 "安装前已装包数" 与 "安装后已装包数" 的差, 即刚装的那个包名。
+        before_count=$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -c . || echo 0)
+        apk add --allow-untrusted --no-network "$apk_file" >/dev/null 2>&1
+        after_names=$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)
+        after_count=$(echo "$after_names" | grep -c . || echo 0)
+        if [ "$after_count" -gt "$before_count" ]; then
+            auto_name=$(echo "$after_names" | tail -n 1)
+            echo "   自动识别包名(apk 元数据): $auto_name"
             PKG_NAMES="$PKG_NAMES $auto_name"
         else
-            echo "   ⚠️ 无法自动识别包名(可在此行追加 '|| 包名' 手动指定): $url"
+            echo "   ⚠️ 无法自动识别包名(apk add 未生效, 可在此行追加 '|| 包名' 手动指定): $url"
         fi
     fi
 done < "$LINK_FILE"
