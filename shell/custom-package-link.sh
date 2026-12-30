@@ -12,7 +12,7 @@
 # ---- Lusion 毛玻璃主题 (all 架构, 不写包名, 自动识别为 luci-theme-lusion) ----
 https://github.com/cheneylaw/luci-theme-lusion/releases/download/v0.2.24/luci-theme-lusion-0.2.24-r1.apk
 
-# ---- Lucky xiaojv_waf 变体 (gdy666), 显式写包名, 不依赖自动识别 ----
-https://release.66666.host/v3.8.1/apk/xiaojv_waf/x86_64/lucky-3.8.1-r1.apk || lucky
-https://release.66666.host/v3.8.1/apk/luci-app-lucky-3.0.0-r31.apk || luci-app-lucky
-https://release.66666.host/v3.8.1/apk/luci-i18n-lucky-zh-cn-0.261104.04254.apk || luci-i18n-lucky-zh-cn
+# ---- Lucky xiaojv_waf 变体 (gdy666), 纯链接, 由 apk query 自动识别包名 ----
+https://release.66666.host/v3.8.1/apk/xiaojv_waf/x86_64/lucky-3.8.1-r1.apk
+https://release.66666.host/v3.8.1/apk/luci-app-lucky-3.0.0-r31.apk
+https://release.66666.host/v3.8.1/apk/luci-i18n-lucky-zh-cn-0.261104.04254.apk
