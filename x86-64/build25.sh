@@ -60,20 +60,26 @@ while IFS= read -r line || [ -n "$line" ]; do
         echo "   使用显式包名: $explicit_names"
         PKG_NAMES="$PKG_NAMES $explicit_names"
     else
-        # 自动识别: 先用 apk add --allow-untrusted 把 apk 装进 apk 的已安装 DB,
+        # 自动识别: 先 apk add --allow-untrusted 把 apk 装进 apk 的已安装 DB,
         # 再 apk query -f '%{name}' 读真实包名 (apk-tools 3 的 query 只能查已装 DB)。
         # ImageBuilder 容器是一次性环境, 装进 DB 不影响最终 make image 产物。
-        # 取 "安装前已装包数" 与 "安装后已装包数" 的差, 即刚装的那个包名。
-        before_count=$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -c . || echo 0)
+        # 取 "安装前已装包名列表" 与 "安装后已装包名列表" 的差, 即刚装的那个包名。
+        #
+        # 关键修正: grep -c 在计数为 0 时会 exit 1, 若接 `|| echo 0` 会产生 "0\n0" 多行输出,
+        # 再传给 `[ ... -gt ... ]` 报 "integer expression expected"。
+        # 改用 `wc -l` (总是输出一个数, 即使 0 也 exit 0), 并把空白全部剥掉, 保证变量是单一数字。
+        before_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
         apk add --allow-untrusted --no-network "$apk_file" >/dev/null 2>&1
-        after_names=$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)
-        after_count=$(echo "$after_names" | grep -c . || echo 0)
-        if [ "$after_count" -gt "$before_count" ]; then
-            auto_name=$(echo "$after_names" | tail -n 1)
-            echo "   自动识别包名(apk 元数据): $auto_name"
+        after_names="$(apk query -q -f '%{name}' --no-network 2>/dev/null | grep -v '^$' || true)"
+        before_count="$(echo "$before_names" | wc -l | tr -d '[:space:]')"
+        after_count="$(echo "$after_names" | wc -l | tr -d '[:space:]')"
+        if [ -n "$before_count" ] && [ -n "$after_count" ] && [ "$after_count" -gt "$before_count" ]; then
+            # 新装包 = 安装后比安装前多出来的那个 (apk query 按名字排序, 取最后一行)
+            auto_name="$(echo "$after_names" | tail -n 1)"
+            echo "   自动识别包名(apk 元数据): $auto_name (before=$before_count after=$after_count)"
             PKG_NAMES="$PKG_NAMES $auto_name"
         else
-            echo "   ⚠️ 无法自动识别包名(apk add 未生效, 可在此行追加 '|| 包名' 手动指定): $url"
+            echo "   ⚠️ 无法自动识别包名 (before=${before_count:-?} after=${after_count:-?}, apk add 未生效) 可在此行追加 '|| 包名' 手动指定: $url"
         fi
     fi
 done < "$LINK_FILE"
